@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sensor Simulation Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-100 h-screen flex overflow-hidden">
+
+<!-- LEFT PANEL -->
+<div class="w-2/5 bg-white border-r border-gray-300 flex flex-col h-full">
+
+  <!-- Accuracy Box -->
+  <div class="p-4 bg-blue-50 border-b border-gray-300">
+    <div class="text-gray-700 text-lg font-medium">Real-time Accuracy</div>
+    <div id="accuracy-value" class="text-3xl font-bold text-blue-600">0%</div>
+  </div>
+
+  <!-- Scrollable Table -->
+  <div class="flex-1 overflow-y-auto p-3">
+    <table class="w-full text-sm text-left" id="log-table">
+      <thead class="sticky top-0 bg-blue-600 text-white">
+        <tr>
+          <th class="p-2">Timestamp</th>
+          <th class="p-2">Played</th>
+          <th class="p-2">Predicted</th>
+          <th class="p-2">Correct?</th>
+        </tr>
+      </thead>
+      <tbody id="log-body"></tbody>
+    </table>
+  </div>
+
+</div>
+
+<!-- RIGHT PANEL -->
+<div class="w-3/5 flex flex-col items-center p-6 space-y-4 bg-gray-50">
+
+  <!-- Dot count selector -->
+  <div class="flex items-center space-x-3">
+    <label class="text-gray-700 font-medium">Number of Spots:</label>
+    <input id="dot-count" type="number" min="1" max="500" value="1"
+           class="w-24 px-2 py-1 border rounded-md" />
+    <button onclick="updateDots()" 
+            class="px-4 py-1 bg-blue-600 text-white rounded shadow hover:bg-blue-700">
+      Apply
+    </button>
+  </div>
+
+  <!-- CANVAS replaces grid -->
+  <canvas id="node-canvas" width="600" height="600" class="border rounded bg-white shadow"></canvas>
+
+</div>
+
+<script>
+/* ================================================
+   ACCURACY + TABLE (Optimized)
+================================================ */
+
+let total = 0;
+let correct = 0;
+
+function updateAccuracy() {
+  let acc = total === 0 ? 0 : ((correct / total) * 100).toFixed(2);
+  document.getElementById("accuracy-value").textContent = acc + "%";
+}
+
+/* --- BATCHED ROW BUFFER (no DOM ops in real-time) --- */
+
+let rowBuffer = [];                  // incoming events
+let MAX_ROWS = 15;                   // fixed table size
+const tbody = document.getElementById("log-body");
+
+// Create 15 recycled rows once
+for (let i = 0; i < MAX_ROWS; i++) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `
+    <td class='p-2' data-col='time'></td>
+    <td class='p-2' data-col='played'></td>
+    <td class='p-2' data-col='predicted'></td>
+    <td class='p-2 font-bold' data-col='correct'></td>
+  `;
+  tbody.appendChild(tr);
+}
+
+/* --- FLUSH BUFFER TO TABLE EVERY 300ms --- */
+setInterval(() => {
+  if (rowBuffer.length === 0) return;
+
+  // Remove oldest rows, keep buffer last MAX_ROWS
+  if (rowBuffer.length > MAX_ROWS) {
+    rowBuffer = rowBuffer.slice(rowBuffer.length - MAX_ROWS);
+  }
+
+  const rows = tbody.children;
+  const start = Math.max(0, rowBuffer.length - MAX_ROWS);
+
+  // Fill table from buffer (oldest → bottom)
+  for (let i = 0; i < MAX_ROWS; i++) {
+    const tr = rows[i];
+    const evt = rowBuffer[start + i];
+
+    if (!evt) {
+      // clear unused rows
+      tr.style.opacity = 0.2;
+      tr.querySelector("[data-col='time']").textContent = "";
+      tr.querySelector("[data-col='played']").textContent = "";
+      tr.querySelector("[data-col='predicted']").textContent = "";
+      tr.querySelector("[data-col='correct']").textContent = "";
+      continue;
+    }
+
+    tr.style.opacity = 1;
+    tr.querySelector("[data-col='time']").textContent = evt.time;
+    tr.querySelector("[data-col='played']").textContent = evt.played;
+    tr.querySelector("[data-col='predicted']").textContent = evt.predicted;
+
+    const tdCorrect = tr.querySelector("[data-col='correct']");
+    tdCorrect.textContent = evt.correct ? "✔" : "✘";
+    tdCorrect.className = "p-2 font-bold " + (evt.correct ? "text-green-600" : "text-red-600");
+  }
+}, 300);
+
+/* Add event to buffer (NO DOM WORK HERE) */
+function addLogEvent(played, predicted) {
+  const time = new Date().toLocaleTimeString();
+  const isCorrect = played === predicted;
+
+  rowBuffer.push({ time, played, predicted, correct: isCorrect });
+
+  total++;
+  if (isCorrect) correct++;
+  updateAccuracy();
+}
+
+/* ================================================
+   CANVAS DOT GRID
+================================================ */
+
+const canvas = document.getElementById("node-canvas");
+const ctx = canvas.getContext("2d");
+
+let dots = [];
+let gridCount = 1;
+
+function updateDots() {
+  gridCount = parseInt(document.getElementById("dot-count").value);
+  window.currentDots = gridCount;
+
+  dots = [];
+
+  const cols = Math.ceil(Math.sqrt(gridCount));
+  const rows = Math.ceil(gridCount / cols);
+  const padding = 20;
+  const cellW = (canvas.width - padding * 2) / cols;
+  const cellH = (canvas.height - padding * 2) / rows;
+  const radius = Math.min(cellW, cellH) / 3;
+
+  let i = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (i >= gridCount) break;
+
+      dots.push({
+        x: padding + c * cellW + cellW / 2,
+        y: padding + r * cellH + cellH / 2,
+        radius: radius,
+        lastEvent: 0
+      });
+
+      i++;
+    }
+  }
+}
+
+updateDots();
+
+/* ================================================
+   OPTIMIZED CANVAS RENDER LOOP (10 FPS)
+================================================ */
+
+let lastFrame = 0;
+
+function renderFrame() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const now = performance.now();
+
+  dots.forEach(dot => {
+    let color = "#3b82f6";
+    let dt = now - dot.lastEvent;
+
+    if (dt < 200) color = "#dc2626";
+    else if (dt < 400) color = "#16a34a";
+
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(dot.x, dot.y, dot.radius, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawLoop(now) {
+  if (now - lastFrame > 100) {
+    lastFrame = now;
+    renderFrame();
+  }
+  requestAnimationFrame(drawLoop);
+}
+
+requestAnimationFrame(drawLoop);
+
+/* ================================================
+   ANIMATE NODE
+================================================ */
+
+function animateNode(id) {
+  const dot = dots[id - 1];
+  if (dot) dot.lastEvent = performance.now();
+}
+
+/* ================================================
+   BACKEND POLLING (no DOM cost here)
+================================================ */
+
+async function pollBackend() {
+  const res = await fetch('/api/status?spots=' + (window.currentDots || 1));
+  const data = await res.json();
+  if (!data.events) return;
+
+  for (const evt of data.events) {
+    animateNode(evt.spot_id);
+    addLogEvent(evt.played, evt.predicted);
+  }
+}
+
+setInterval(pollBackend, 200);
+</script>
+
+</body>
+</html>
